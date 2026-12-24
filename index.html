@@ -38,11 +38,12 @@ ul{text-align:left;padding-left:18px}
 <div class="tabs"><button id="tDec" class="on">Décimo</button><button id="tPap">Papeleta</button></div>
 
 <div class="card">
-  <div id="cam"><video id="video" playsinline muted></video><div id="guide" hidden></div></div>
+  <div id="cam"><video id="video" playsinline muted></video></div>
   <div id="status">Enfoca el décimo entero, con su código de barras</div>
   <button id="scan" class="primary wide">📷 Escanear con la cámara</button>
+  <label id="fotoPap" class="btn primary wide" hidden>📷 Hacer foto a la papeleta<input id="camara" type="file" accept="image/*" capture="environment" hidden></label>
   <label class="btn wide">🖼️ Hacer o elegir una foto<input id="file" type="file" accept="image/*" hidden></label>
-  <p class="note">Décimo: vale una foto entera. Papeleta: que se vea el número de cerca.</p>
+  <p class="note">Una foto por décimo o papeleta, sin reflejos.</p>
 </div>
 
 <div class="card">
@@ -56,7 +57,7 @@ ul{text-align:left;padding-left:18px}
 </div>
 
 <div id="out" class="card" hidden aria-live="polite"></div>
-<p class="note">Orientativo. La única lista válida es la oficial de Loterías y Apuestas del Estado. Datos tomados de loteriadenavidad.com.es. <b>Versión 3</b></p>
+<p class="note">Orientativo. La única lista válida es la oficial de Loterías y Apuestas del Estado. Datos tomados de loteriadenavidad.com.es. <b>Versión 4</b></p>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
@@ -92,11 +93,12 @@ const $ = id => document.getElementById(id);
 const euros = v => v.toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
 let papeleta = false;
 
-const AYUDA = ['Enfoca el décimo entero, con su código de barras', 'Encuadra el número grande dentro del recuadro'];
+const AYUDA = ['Enfoca el décimo entero, con su código de barras', 'Haz una foto a una sola papeleta, de cerca y recta'];
 function modo(p) {
   papeleta = p;
   $('papBox').hidden = !p;
-  $('guide').hidden = !p;
+  $('scan').hidden = p;
+  $('fotoPap').hidden = !p;
   parar();
   status(AYUDA[p ? 1 : 0]);
   $('tPap').classList.toggle('on', p);
@@ -210,40 +212,82 @@ const status = t => $('status').textContent = t;
 
 function lector() {
   if (!worker) worker = (async () => {
-    const w = await Tesseract.createWorker('eng');
-    await w.setParameters({ tessedit_char_whitelist: '0123456789', tessedit_pageseg_mode: '11' });
+    const w = await Tesseract.createWorker('spa');
     return w;
   })().catch(e => { worker = null; throw e; });
   return worker;
 }
 
-// Recorta, pasa a grises y aumenta el contraste
-function preparar(src, x, y, w, h) {
-  const c = document.createElement('canvas'), k = Math.min(3, 900 / w);
-  c.width = Math.round(w * k); c.height = Math.round(h * k);
+// Foto en grises, a un ancho dado, con contraste; "gruesa" engorda los trazos
+function preparar(img, ancho, gruesa) {
+  const c = document.createElement('canvas');
+  c.width = ancho; c.height = Math.round(img.height * ancho / img.width);
   const g = c.getContext('2d', { willReadFrequently: true });
-  g.drawImage(src, x, y, w, h, 0, 0, c.width, c.height);
-  const im = g.getImageData(0, 0, c.width, c.height), d = im.data;
-  let min = 255, max = 0;
-  for (let i = 0; i < d.length; i += 4) {
-    const v = d[i] = (d[i] * 3 + d[i + 1] * 6 + d[i + 2]) / 10;
-    if (v < min) min = v; if (v > max) max = v;
+  g.drawImage(img, 0, 0, c.width, c.height);
+  const im = g.getImageData(0, 0, c.width, c.height), d = im.data, W = c.width, H = c.height;
+  const gris = new Uint8ClampedArray(W * H), hist = new Array(256).fill(0);
+  for (let i = 0; i < gris.length; i++) {
+    gris[i] = (d[4 * i] * 3 + d[4 * i + 1] * 6 + d[4 * i + 2]) / 10; hist[gris[i]]++;
   }
-  for (let i = 0; i < d.length; i += 4)
-    d[i] = d[i + 1] = d[i + 2] = (d[i] - min) * 255 / (max - min || 1);
+  let min = 0, max = 255;
+  for (let n = 0; min < 255 && (n += hist[min]) < gris.length * .01;) min++;
+  for (let n = 0; max > 0 && (n += hist[max]) < gris.length * .01;) max--;
+  for (let i = 0; i < gris.length; i++) gris[i] = (gris[i] - min) * 255 / (max - min || 1);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    let v = gris[y * W + x];
+    if (gruesa) for (let j = -1; j <= 1; j++) for (let k = -1; k <= 1; k++) {
+      const yy = y + j, xx = x + k;
+      if (yy >= 0 && yy < H && xx >= 0 && xx < W && gris[yy * W + xx] < v) v = gris[yy * W + xx];
+    }
+    const p = 4 * (y * W + x);
+    d[p] = d[p + 1] = d[p + 2] = v;
+  }
   g.putImageData(im, 0, 0);
   return c;
 }
 
-// De todos los grupos de 5 cifras, el de letra más grande
-async function leer(canvas) {
+// ---- Euros que juega la papeleta (nunca el donativo ni el total) ----
+const PALABRAS = { UN: 1, UNO: 1, DOS: 2, TRES: 3, CUATRO: 4, CINCO: 5, SEIS: 6, SIETE: 7, OCHO: 8, NUEVE: 9, DIEZ: 10, DOCE: 12, QUINCE: 15, VEINTE: 20 };
+function importe(texto) {
+  const t = texto.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ');
+  const P = Object.keys(PALABRAS).join('|'), N = `(\\d{1,3}(?:[.,]\\d{1,2})?|(?:${P})\\b)`;
+  const valor = x => PALABRAS[x] || parseFloat(x.replace(',', '.'));
+  const busca = re => { const m = t.match(new RegExp(re)); return m ? valor(m[1]) : null; };
+  let v = busca(`JUEGA ?:? ?${N} ?(?:€|[EC]UR)`) || busca(`CANTIDAD DE ?:? ?${N}`) || busca(`\\b(${P}) [€E]UROS?\\b`);
+  if (!v) {
+    const total = busca(`(?:TOTAL|\\bSON\\b)\\D{0,12}${N}`), don = busca(`DONATIVO\\D{0,30}${N}`);
+    if (total && don && total > don) v = total - don;
+  }
+  return v > 0 && v <= 200 ? v : null;
+}
+
+async function pasada(canvas, modo, soloCifras) {
   const w = await lector();
-  const { data } = await w.recognize(canvas);
-  const c = data.words
-    .map(p => ({ t: p.text.replace(/\D/g, ''), alto: p.bbox.y1 - p.bbox.y0 }))
-    .filter(p => p.t.length === 5)
-    .sort((a, b) => b.alto - a.alto);
-  return c.length ? c[0].t : null;
+  await w.setParameters({ tessedit_pageseg_mode: modo, tessedit_char_whitelist: soloCifras ? '0123456789.' : '' });
+  return (await w.recognize(canvas)).data;
+}
+
+async function leerPapeleta(img) {
+  const votos = {}, pequenos = new Set();
+  const anotar = (data, alto) => data.words.forEach(p => {
+    const t = p.text.replace(/[.,]/g, '');
+    const h = (p.bbox.y1 - p.bbox.y0) / alto;
+    if (!/^\d{5}$/.test(t)) return;
+    if (h > .08) votos[t] = (votos[t] || 0) + h * p.confidence; else pequenos.add(t);
+  });
+  const texto = preparar(img, 1800);
+  let data = await pasada(texto, '3');
+  anotar(data, texto.height);
+  let eur = importe(data.text);
+  data = await pasada(texto, '11');
+  anotar(data, texto.height);
+  eur = eur || importe(data.text);
+  for (const [ancho, gruesa] of [[1200, false], [700, true]]) {
+    const c = preparar(img, ancho, gruesa);
+    anotar(await pasada(c, '6', true), c.height);
+  }
+  const numero = Object.keys(votos).filter(n => !pequenos.has(n)).sort((a, b) => votos[b] - votos[a])[0] || null;
+  return { numero, eur };
 }
 
 function parar() {
@@ -258,8 +302,7 @@ function detectado(n) {
   parar();
   $('num').value = n;
   status(`Leído ${n}. Compara con tu décimo.`);
-  if (!papeleta || parseFloat($('eur').value) > 0) comprobar();
-  else { $('out').hidden = true; $('eur').focus(); }
+  comprobar();
 }
 
 async function escanear() {
@@ -277,25 +320,13 @@ async function escanear() {
     // enfoque continuo, si el móvil lo permite
     s.getVideoTracks()[0].applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
     status('Preparando el lector (la primera vez tarda)…');
-    if (papeleta) await lector();
-    let anterior = null;
     while (activo) {
-      if (!papeleta) {
-        status('Acerca el décimo hasta que llene el ancho…');
-        const b = await leerBarras(v);
-        if (!activo) return;
-        if (b && b.numero) return detectado(b.numero);
-        if (b) { parar(); status(OTRO); return; }
-        await new Promise(r => setTimeout(r, 150));
-        continue;
-      }
-      status(anterior ? `Veo ${anterior}, no te muevas…` : 'Buscando el número…');
-      // mismas proporciones que el recuadro amarillo
-      const n = await leer(preparar(v, v.videoWidth * .15, v.videoHeight * .38, v.videoWidth * .7, v.videoHeight * .24));
+      status('Acerca el décimo hasta que llene el ancho…');
+      const b = await leerBarras(v);
       if (!activo) return;
-      if (n && n === anterior) return detectado(n);
-      anterior = n;
-      await new Promise(r => setTimeout(r, 250));
+      if (b && b.numero) return detectado(b.numero);
+      if (b) { parar(); status(OTRO); return; }
+      await new Promise(r => setTimeout(r, 150));
     }
   } catch (e) {
     parar();
@@ -304,21 +335,28 @@ async function escanear() {
 }
 $('scan').onclick = escanear;
 
-$('file').onchange = async e => {
+async function foto(e) {
   const f = e.target.files[0]; e.target.value = '';
   if (!f) return;
   parar(); $('out').hidden = true; $('num').value = '';
-  status('Leyendo la foto…');
+  status(papeleta ? 'Leyendo la papeleta… (puede tardar un poco)' : 'Leyendo la foto…');
   try {
     const img = await createImageBitmap(f);
-    const b = await leerBarras(img);
-    if (b) return b.numero ? detectado(b.numero) : status(OTRO);
-    if (!papeleta) return status('No leo el código de barras. Haz la foto más de cerca, sin reflejos.');
-    const c = preparar(img, 0, 0, img.width, img.height);
-    const n = await leer(c);
-    n ? detectado(n) : status('No leo el número. Haz la foto más de cerca o escríbelo.');
+    if (!papeleta) {
+      const b = await leerBarras(img);
+      if (b) return b.numero ? detectado(b.numero) : status(OTRO);
+      return status('No leo el código de barras. Haz la foto más de cerca, sin reflejos.');
+    }
+    $('eur').value = '';
+    const { numero, eur } = await leerPapeleta(img);
+    $('num').value = numero || '';
+    $('eur').value = eur || '';
+    status(numero && eur ? `Leído: número ${numero}, juegas ${euros(eur)}. Revísalo y pulsa Comprobar.`
+      : `No leo ${numero ? 'los euros' : eur ? 'el número' : 'el número ni los euros'}. Escríbelo y pulsa Comprobar.`);
   } catch (err) { status('No pude leer la foto. Escribe el número a mano.'); }
-};
+}
+$('file').onchange = foto;
+$('camara').onchange = foto;
 </script>
 </body>
 </html>
