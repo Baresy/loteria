@@ -56,7 +56,7 @@ ul{text-align:left;padding-left:18px}
 </div>
 
 <div id="out" class="card" hidden aria-live="polite"></div>
-<p class="note">Orientativo. La única lista válida es la oficial de Loterías y Apuestas del Estado. Datos tomados de loteriadenavidad.com.es. <b>Versión 10</b></p>
+<p class="note">Orientativo. La única lista válida es la oficial de Loterías y Apuestas del Estado. Datos tomados de loteriadenavidad.com.es. <b>Versión 11</b></p>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
@@ -241,6 +241,13 @@ function importe(texto) {
   return v > 0 && v <= 200 ? v : null;
 }
 
+// Cantidad en letra suelta ("Cuatro------"): solo si es la única que aparece
+function importeSuelto(texto) {
+  const t = texto.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/TRES\s+MESES/g, '');
+  const vistas = new Set(t.match(/\b(UNO|DOS|TRES|CUATRO|CINCO|SEIS|SIETE|OCHO|NUEVE|DIEZ|DOCE|QUINCE|VEINTE)\b/g) || []);
+  return vistas.size === 1 ? PALABRAS[[...vistas][0]] : null;
+}
+
 async function pasada(canvas, modo, soloCifras) {
   const w = await lector();
   await w.setParameters({ tessedit_pageseg_mode: modo, tessedit_char_whitelist: soloCifras ? '0123456789.' : '' });
@@ -358,7 +365,7 @@ const FRANJA = [[900, 120, '11'], [1200, 120, '3'], [700, 120, '11'], [900, 105,
 // [ancho, trazos gruesos, modo, solo cifras]
 const PASADAS = [[1800, false, '11', false], [1200, false, '6', true], [1800, false, '3', false], [700, true, '6', true], [1200, false, '3', false]];
 function acumulador() {
-  const seguros = new Set(), votos = {}, veces = {}, euros = {};
+  const seguros = new Set(), votos = {}, veces = {}, euros = {}, sueltos = {};
   const mejor = o => Object.keys(o).sort((a, b) => o[b] - o[a])[0];
   let digital = null;
   return {
@@ -394,9 +401,11 @@ function acumulador() {
       }
       const e = cifras ? null : importe(data.text);
       if (e) euros[e] = (euros[e] || 0) + 1;
+      const l = cifras ? null : importeSuelto(data.text);
+      if (l) sueltos[l] = (sueltos[l] || 0) + 1;
     },
     resultado() {
-      const numero = digital || mejor(votos) || null, eur = mejor(euros);
+      const numero = digital || mejor(votos) || null, eur = mejor(euros) || (sueltos[mejor(sueltos)] >= 2 ? mejor(sueltos) : null);
       return { numero, veces: digital || seguros.has(numero) ? 2 : veces[numero] || 0, eur: eur ? Number(eur) : null };
     }
   };
