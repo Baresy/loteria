@@ -38,11 +38,11 @@ ul{text-align:left;padding-left:18px}
 <div class="tabs"><button id="tDec" class="on">Décimo</button><button id="tPap">Papeleta</button></div>
 
 <div class="card">
-  <div id="cam"><video id="video" playsinline muted></video><div id="guide"></div></div>
-  <div id="status">Encuadra el número grande dentro del recuadro</div>
+  <div id="cam"><video id="video" playsinline muted></video><div id="guide" hidden></div></div>
+  <div id="status">Enfoca el décimo entero, con su código de barras</div>
   <button id="scan" class="primary wide">📷 Escanear con la cámara</button>
   <label class="btn wide">🖼️ Hacer o elegir una foto<input id="file" type="file" accept="image/*" hidden></label>
-  <p class="note">En foto, que se vea solo el número de cerca (recorta lo demás).</p>
+  <p class="note">Décimo: vale una foto entera. Papeleta: que se vea el número de cerca.</p>
 </div>
 
 <div class="card">
@@ -92,9 +92,13 @@ const $ = id => document.getElementById(id);
 const euros = v => v.toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
 let papeleta = false;
 
+const AYUDA = ['Enfoca el décimo entero, con su código de barras', 'Encuadra el número grande dentro del recuadro'];
 function modo(p) {
   papeleta = p;
   $('papBox').hidden = !p;
+  $('guide').hidden = !p;
+  parar();
+  status(AYUDA[p ? 1 : 0]);
   $('tPap').classList.toggle('on', p);
   $('tDec').classList.toggle('on', !p);
   $('out').hidden = true;
@@ -130,6 +134,36 @@ function comprobar() {
 $('check').onclick = comprobar;
 $('num').oninput = () => { $('num').value = $('num').value.replace(/\D/g, ''); $('out').hidden = true; };
 $('eur').oninput = () => $('out').hidden = true;
+
+// ---- Código de barras del décimo ----
+// Lleva 20 cifras: 5 · sorteo(102) · año(6) · fracción(2) · serie(3) · 0 · NÚMERO · control(4)
+let detector;
+function barras() {
+  if (!detector) detector = (async () => {
+    if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('code_128'))
+      return new BarcodeDetector({ formats: ['code_128'] });
+    await new Promise((ok, ko) => {
+      const s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/barcode-detector@2.3.1/dist/iife/pure.js';
+      s.onload = ok; s.onerror = ko; document.head.appendChild(s);
+    });
+    return new BarcodeDetectionAPI.BarcodeDetector({ formats: ['code_128'] });
+  })().catch(e => { detector = null; throw e; });
+  return detector;
+}
+
+// Devuelve {numero}, {otro:true} si es de otro sorteo, o null
+async function leerBarras(src) {
+  let codigos;
+  try { codigos = await (await barras()).detect(src); } catch (e) { return null; }
+  for (const { rawValue } of codigos) {
+    const m = rawValue.match(/^51026\d{5}0(\d{5})\d{4}$/);
+    if (m) return { numero: m[1] };
+    if (/^\d{20}$/.test(rawValue)) return { otro: true };
+  }
+  return null;
+}
+const OTRO = 'Ese décimo no es del sorteo de Navidad 2026.';
 
 // ---- Cámara y lectura del número ----
 let worker, stream, activo = false;
@@ -202,9 +236,18 @@ async function escanear() {
     $('cam').style.display = 'block';
     await v.play();
     status('Preparando el lector (la primera vez tarda)…');
-    await lector();
+    if (papeleta) await lector();
     let anterior = null;
     while (activo) {
+      if (!papeleta) {
+        status('Acerca el décimo hasta que llene el ancho…');
+        const b = await leerBarras(v);
+        if (!activo) return;
+        if (b && b.numero) return detectado(b.numero);
+        if (b) { parar(); status(OTRO); return; }
+        await new Promise(r => setTimeout(r, 150));
+        continue;
+      }
       status(anterior ? `Veo ${anterior}, no te muevas…` : 'Buscando el número…');
       // mismas proporciones que el recuadro amarillo
       const n = await leer(preparar(v, v.videoWidth * .15, v.videoHeight * .38, v.videoWidth * .7, v.videoHeight * .24));
@@ -227,6 +270,8 @@ $('file').onchange = async e => {
   status('Leyendo la foto…');
   try {
     const img = await createImageBitmap(f);
+    const b = await leerBarras(img);
+    if (b) return b.numero ? detectado(b.numero) : status(OTRO);
     const c = preparar(img, 0, 0, img.width, img.height);
     const n = await leer(c);
     n ? detectado(n) : status('No leo el número. Haz la foto más de cerca o escríbelo.');
