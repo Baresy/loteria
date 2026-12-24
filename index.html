@@ -56,7 +56,7 @@ ul{text-align:left;padding-left:18px}
 </div>
 
 <div id="out" class="card" hidden aria-live="polite"></div>
-<p class="note">Orientativo. La única lista válida es la oficial de Loterías y Apuestas del Estado. Datos tomados de loteriadenavidad.com.es. <b>Versión 7</b></p>
+<p class="note">Orientativo. La única lista válida es la oficial de Loterías y Apuestas del Estado. Datos tomados de loteriadenavidad.com.es. <b>Versión 8</b></p>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
@@ -360,7 +360,7 @@ function leerDigital(img, ancho, umbral, radio) {
 // [ancho, trazos gruesos, modo, solo cifras]
 const PASADAS = [[1800, false, '11', false], [1200, false, '6', true], [1800, false, '3', false], [700, true, '6', true]];
 function acumulador() {
-  const votos = {}, veces = {}, pequenos = new Set(), euros = {};
+  const seguros = new Set(), votos = {}, veces = {}, euros = {};
   const mejor = o => Object.keys(o).sort((a, b) => o[b] - o[a])[0];
   let digital = null;
   return {
@@ -377,19 +377,20 @@ function acumulador() {
       const c = preparar(img, ancho, gruesa), data = await pasada(c, modo, cifras);
       const vistos = new Set();
       data.words.forEach(p => {
-        const t = p.text.replace(/[.,]/g, ''), h = (p.bbox.y1 - p.bbox.y0) / c.height;
+        const t = p.text.replace(/[.,]/g, ''), h = (p.bbox.y1 - p.bbox.y0) / c.width;
         if (!/^\d{5}$/.test(t) || t === '00000') return;
-        if (h > .08) { votos[t] = (votos[t] || 0) + h * p.confidence; vistos.add(t); }
-        else if (p.confidence > 60) pequenos.add(t);
+        if (h > .058 || (h > .02 && /^\d{2}\.\d{3}$/.test(p.text))) {
+          votos[t] = (votos[t] || 0) + h * p.confidence; vistos.add(t);
+          if (p.confidence >= 90) seguros.add(t);
+        }
       });
       vistos.forEach(t => veces[t] = (veces[t] || 0) + 1);
       const e = cifras ? null : importe(data.text);
       if (e) euros[e] = (euros[e] || 0) + 1;
     },
     resultado() {
-      const validos = Object.fromEntries(Object.entries(votos).filter(([n]) => !pequenos.has(n)));
-      const numero = digital || mejor(validos) || null, eur = mejor(euros);
-      return { numero, veces: digital ? 2 : veces[numero] || 0, eur: eur ? Number(eur) : null };
+      const numero = digital || mejor(votos) || null, eur = mejor(euros);
+      return { numero, veces: digital || seguros.has(numero) ? 2 : veces[numero] || 0, eur: eur ? Number(eur) : null };
     }
   };
 }
