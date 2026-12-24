@@ -56,7 +56,7 @@ ul{text-align:left;padding-left:18px}
 </div>
 
 <div id="out" class="card" hidden aria-live="polite"></div>
-<p class="note">Orientativo. La única lista válida es la oficial de Loterías y Apuestas del Estado. Datos tomados de loteriadenavidad.com.es.</p>
+<p class="note">Orientativo. La única lista válida es la oficial de Loterías y Apuestas del Estado. Datos tomados de loteriadenavidad.com.es. <b>Versión 3</b></p>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
@@ -137,25 +137,46 @@ $('eur').oninput = () => $('out').hidden = true;
 
 // ---- Código de barras del décimo ----
 // Lleva 20 cifras: 5 · sorteo(102) · año(6) · fracción(2) · serie(3) · 0 · NÚMERO · control(4)
-let detector;
-function barras() {
-  if (!detector) detector = (async () => {
-    if ('BarcodeDetector' in window && (await BarcodeDetector.getSupportedFormats()).includes('code_128'))
-      return new BarcodeDetector({ formats: ['code_128'] });
-    await new Promise((ok, ko) => {
-      const s = document.createElement('script');
-      s.src = 'https://cdn.jsdelivr.net/npm/barcode-detector@2.3.1/dist/iife/pure.js';
-      s.onload = ok; s.onerror = ko; document.head.appendChild(s);
-    });
-    return new BarcodeDetectionAPI.BarcodeDetector({ formats: ['code_128'] });
-  })().catch(e => { detector = null; throw e; });
-  return detector;
+// Dos lectores: el del móvil (si lo tiene) y ZXing, por si el primero falla
+let nativo, zxing;
+async function lectorNativo() {
+  if (nativo === undefined) {
+    try {
+      nativo = (await BarcodeDetector.getSupportedFormats()).includes('code_128')
+        ? new BarcodeDetector({ formats: ['code_128'] }) : null;
+    } catch (e) { nativo = null; }
+  }
+  return nativo;
+}
+function lectorZxing() {
+  if (!zxing) zxing = new Promise((ok, ko) => {
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/barcode-detector@2.3.1/dist/iife/pure.js';
+    s.onload = () => ok(new BarcodeDetectionAPI.BarcodeDetector({ formats: ['code_128'] }));
+    s.onerror = ko; document.head.appendChild(s);
+  }).catch(e => { zxing = null; throw e; });
+  return zxing;
 }
 
-// Devuelve {numero}, {otro:true} si es de otro sorteo, o null
-async function leerBarras(src) {
-  let codigos;
-  try { codigos = await (await barras()).detect(src); } catch (e) { return null; }
+// Copia (un trozo central de) la imagen a un tamaño manejable
+function lienzo(src, parte, max) {
+  const W = src.videoWidth || src.width, H = src.videoHeight || src.height;
+  const w = W * parte, h = H * parte, k = Math.min(1, max / Math.max(w, h));
+  const c = document.createElement('canvas');
+  c.width = Math.round(w * k); c.height = Math.round(h * k);
+  c.getContext('2d').drawImage(src, (W - w) / 2, (H - h) / 2, w, h, 0, 0, c.width, c.height);
+  return c;
+}
+
+function girar(src, grados) {
+  const c = document.createElement('canvas'), g = c.getContext('2d');
+  c.width = src.width; c.height = src.height;
+  g.translate(c.width / 2, c.height / 2); g.rotate(grados * Math.PI / 180);
+  g.drawImage(src, -c.width / 2, -c.height / 2);
+  return c;
+}
+
+function interpretar(codigos) {
   for (const { rawValue } of codigos) {
     const m = rawValue.match(/^51026\d{5}0(\d{5})\d{4}$/);
     if (m) return { numero: m[1] };
@@ -163,6 +184,24 @@ async function leerBarras(src) {
   }
   return null;
 }
+
+// Devuelve {numero}, {otro:true} si es de otro sorteo, o null
+async function leerBarras(src) {
+  const trozos = [lienzo(src, 1, 1800), lienzo(src, 0.6, 1800), lienzo(src, 1, 1100)];
+  for (const g of [-14, -9, -5, 5, 9, 14]) trozos.push(girar(trozos[0], g));
+  for (const dame of [lectorNativo, lectorZxing]) {
+    for (const c of trozos) {
+      try {
+        const d = await dame();
+        if (!d) break;
+        const r = interpretar(await d.detect(c));
+        if (r) return r;
+      } catch (e) { break; }
+    }
+  }
+  return null;
+}
+
 const OTRO = 'Ese décimo no es del sorteo de Navidad 2026.';
 
 // ---- Cámara y lectura del número ----
@@ -229,12 +268,14 @@ async function escanear() {
   $('scan').textContent = '✖ Parar';
   try {
     status('Abriendo cámara…');
-    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } } });
+    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 3840 }, height: { ideal: 2160 } } });
     if (!activo) { s.getTracks().forEach(t => t.stop()); return; }
     stream = s;
     const v = $('video'); v.srcObject = s;
     $('cam').style.display = 'block';
     await v.play();
+    // enfoque continuo, si el móvil lo permite
+    s.getVideoTracks()[0].applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
     status('Preparando el lector (la primera vez tarda)…');
     if (papeleta) await lector();
     let anterior = null;
@@ -272,6 +313,7 @@ $('file').onchange = async e => {
     const img = await createImageBitmap(f);
     const b = await leerBarras(img);
     if (b) return b.numero ? detectado(b.numero) : status(OTRO);
+    if (!papeleta) return status('No leo el código de barras. Haz la foto más de cerca, sin reflejos.');
     const c = preparar(img, 0, 0, img.width, img.height);
     const n = await leer(c);
     n ? detectado(n) : status('No leo el número. Haz la foto más de cerca o escríbelo.');
