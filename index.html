@@ -56,7 +56,7 @@ ul{text-align:left;padding-left:18px}
 </div>
 
 <div id="out" class="card" hidden aria-live="polite"></div>
-<p class="note">Orientativo. La única lista válida es la oficial de Loterías y Apuestas del Estado. Datos tomados de loteriadenavidad.com.es. <b>Versión 11</b></p>
+<p class="note">Orientativo. La única lista válida es la oficial de Loterías y Apuestas del Estado. Datos tomados de loteriadenavidad.com.es. <b>Versión 12</b></p>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
@@ -229,11 +229,11 @@ function preparar(img, ancho, gruesa) {
 // ---- Euros que juega la papeleta (nunca el donativo ni el total) ----
 const PALABRAS = { UN: 1, UNO: 1, DOS: 2, TRES: 3, CUATRO: 4, CINCO: 5, SEIS: 6, SIETE: 7, OCHO: 8, NUEVE: 9, DIEZ: 10, DOCE: 12, QUINCE: 15, VEINTE: 20 };
 function importe(texto) {
-  const t = texto.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ');
+  const t = texto.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').replace(/€ ?UROS?/g, 'EUROS');
   const P = Object.keys(PALABRAS).join('|'), N = `(\\d{1,3}(?:[.,]\\d{1,2})?|(?:${P})\\b)`;
   const valor = x => PALABRAS[x] || parseFloat(x.replace(',', '.'));
   const busca = re => { const m = t.match(new RegExp(re)); return m ? valor(m[1]) : null; };
-  let v = busca(`JUEGA ?:? ?${N} ?(?:€|[EC]UR)`) || busca(`CANTIDAD DE ?:? ?${N}`) || busca(`(?:\\bD?E|[GB]A ?:) ?\\b(\\d{1,2}) ?[€EC]U?ROS?\\b`) || busca(`\\b(${P}) [€E]UROS?\\b`);
+  let v = busca(`JUEGA ?:? ?${N} ?(?:€|[EC]UR)`) || busca(`CANTIDAD DE ?:? ?${N}`) || busca(`(?:\\bD?E|[GB]A ?:) ?\\b(\\d{1,2}) ?[€EC]U?ROS?\\b`) || busca(`\\b(${P}) [€E]UROS?\\b`) || busca(`[*+] ?TO ?T ?AL ?:? ?${N} ?EUROS?`);
   if (!v) {
     const total = busca(`(?:TOTAL|\\bSON\\b)\\D{0,12}${N}`), don = busca(`NATIVO\\D{0,30}${N}`);
     if (total && don && total > don) v = total - don;
@@ -244,7 +244,7 @@ function importe(texto) {
 // Cantidad en letra suelta ("Cuatro------"): solo si es la única que aparece
 function importeSuelto(texto) {
   const t = texto.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/TRES\s+MESES/g, '');
-  const vistas = new Set(t.match(/\b(UNO|DOS|TRES|CUATRO|CINCO|SEIS|SIETE|OCHO|NUEVE|DIEZ|DOCE|QUINCE|VEINTE)\b/g) || []);
+  const vistas = new Set(t.match(/\b(UNO|DOS|TRES|CUATRO|CINCO|SEIS|SIETE|OCHO|NUEVE|DIEZ|DOCE|QUINCE|VEINTE)\b(?=\s?[^A-Z0-9\s])/g) || []);
   return vistas.size === 1 ? PALABRAS[[...vistas][0]] : null;
 }
 
@@ -384,7 +384,7 @@ function acumulador() {
       data.words.forEach(p => {
         const t = p.text.replace(/[.,]/g, ''), h = (p.bbox.y1 - p.bbox.y0) / c.width;
         if (!/^\d{5}$/.test(t) || t === '00000') return;
-        if (h > .058 || (h > .02 && /^\d{2}\.\d{3}$/.test(p.text))) {
+        if (h > .058 || (h > .036 && p.confidence >= 85) || (h > .02 && p.confidence >= 50 && /^\d{2}\.\d{3}$/.test(p.text))) {
           votos[t] = (votos[t] || 0) + h * p.confidence; vistos.add(t);
           if (p.confidence >= 90) seguros.add(t);
         }
@@ -394,7 +394,7 @@ function acumulador() {
         const [w, corte, m] = FRANJA[k % FRANJA.length];
         const d = await pasada(umbral(img, w, corte), m, true);
         d.words.forEach(p => {
-          if (!/^\d{2}\.\d{3}$/.test(p.text)) return;
+          if (!/^\d{2}\.\d{3}$/.test(p.text) || (p.bbox.y1 - p.bbox.y0) / w < (p.confidence < 50 ? .05 : .025)) return;
           const t = p.text.replace('.', '');
           votos[t] = (votos[t] || 0) + 5; veces[t] = (veces[t] || 0) + 1;
         });
@@ -417,11 +417,13 @@ async function leerPapeleta(img) {
   return a.resultado();
 }
 
-function papeletaLeida({ numero, eur }) {
+function papeletaLeida({ numero, eur, veces }) {
   parar();
   $('num').value = numero || '';
   $('eur').value = eur || '';
-  if (numero && eur) {
+  if (numero && veces < 2) {
+    status(`No estoy seguro: he leído ${numero}. Míralo en la papeleta, corrígelo si hace falta y pulsa Comprobar.`);
+  } else if (numero && eur) {
     status(`Papeleta: número ${numero}, juegas ${euros(eur)}. Compara con la tuya.`);
     comprobar();
   } else
