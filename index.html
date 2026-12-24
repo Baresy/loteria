@@ -17,7 +17,8 @@ button,.btn{font:inherit;font-weight:700;border:0;border-radius:10px;padding:13p
 .tabs button{flex:1}.tabs button.on,.primary{background:#8b1020;color:#fff}
 .wide{width:100%;display:block;margin-top:8px}
 #cam{position:relative;display:none;border-radius:12px;overflow:hidden;background:#000}
-video{width:100%;display:block}
+video{width:100%;height:34vh;object-fit:cover;display:block}
+#status{font-weight:700}
 #guide{position:absolute;left:15%;width:70%;top:38%;height:24%;border:3px solid #ffd54a;border-radius:8px;box-shadow:0 0 0 999px #0007}
 #status{text-align:center;margin:8px 0;min-height:1.3em}
 label{display:block;font-weight:700;margin:10px 0 4px}
@@ -38,8 +39,8 @@ ul{text-align:left;padding-left:18px}
 <div class="tabs"><button id="tDec" class="on">Décimo</button><button id="tPap">Papeleta</button></div>
 
 <div class="card">
-  <div id="cam"><video id="video" playsinline muted></video></div>
   <div id="status">Enfoca el décimo entero, con su código de barras</div>
+  <div id="cam"><video id="video" playsinline muted></video></div>
   <button id="scan" class="primary wide">📷 Escanear con la cámara</button>
   <label class="btn wide">🖼️ Elegir una foto ya hecha<input id="file" type="file" accept="image/*" hidden></label>
   <p class="note">Una foto por décimo o papeleta, sin reflejos.</p>
@@ -50,13 +51,13 @@ ul{text-align:left;padding-left:18px}
   <input id="num" type="text" inputmode="numeric" maxlength="5" placeholder="00000" autocomplete="off">
   <div id="papBox" hidden>
     <label for="eur">Euros que juegas (sin el donativo)</label>
-    <input id="eur" type="number" inputmode="decimal" min="0" step="0.5" placeholder="5">
+    <input id="eur" type="number" inputmode="decimal" min="0" step="0.5" placeholder="€">
   </div>
   <button id="check" class="primary wide">Comprobar</button>
 </div>
 
 <div id="out" class="card" hidden aria-live="polite"></div>
-<p class="note">Orientativo. La única lista válida es la oficial de Loterías y Apuestas del Estado. Datos tomados de loteriadenavidad.com.es. <b>Versión 8</b></p>
+<p class="note">Orientativo. La única lista válida es la oficial de Loterías y Apuestas del Estado. Datos tomados de loteriadenavidad.com.es. <b>Versión 9</b></p>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
@@ -250,9 +251,9 @@ function importe(texto) {
   const P = Object.keys(PALABRAS).join('|'), N = `(\\d{1,3}(?:[.,]\\d{1,2})?|(?:${P})\\b)`;
   const valor = x => PALABRAS[x] || parseFloat(x.replace(',', '.'));
   const busca = re => { const m = t.match(new RegExp(re)); return m ? valor(m[1]) : null; };
-  let v = busca(`JUEGA ?:? ?${N} ?(?:€|[EC]UR)`) || busca(`CANTIDAD DE ?:? ?${N}`) || busca(`\\b(${P}) [€E]UROS?\\b`);
+  let v = busca(`JUEGA ?:? ?${N} ?(?:€|[EC]UR)`) || busca(`CANTIDAD DE ?:? ?${N}`) || busca(`(?:\\bD?E|[GB]A ?:) ?\\b(\\d{1,2}) ?[€EC]U?ROS?\\b`) || busca(`\\b(${P}) [€E]UROS?\\b`);
   if (!v) {
-    const total = busca(`(?:TOTAL|\\bSON\\b)\\D{0,12}${N}`), don = busca(`DONATIVO\\D{0,30}${N}`);
+    const total = busca(`(?:TOTAL|\\bSON\\b)\\D{0,12}${N}`), don = busca(`NATIVO\\D{0,30}${N}`);
     if (total && don && total > don) v = total - don;
   }
   return v > 0 && v <= 200 ? v : null;
@@ -356,9 +357,24 @@ function leerDigital(img, ancho, umbral, radio) {
   return null;
 }
 
+// Para números claros sobre franja oscura: blanco y negro puro
+function umbral(img, ancho, corte) {
+  const c = document.createElement('canvas');
+  c.width = ancho; c.height = Math.round(img.height * ancho / img.width);
+  const g = c.getContext('2d', { willReadFrequently: true });
+  g.drawImage(img, 0, 0, c.width, c.height);
+  const im = g.getImageData(0, 0, c.width, c.height), d = im.data;
+  for (let i = 0; i < d.length; i += 4)
+    d[i] = d[i + 1] = d[i + 2] = (d[i] * 3 + d[i + 1] * 6 + d[i + 2]) / 10 < corte ? 255 : 0;
+  g.putImageData(im, 0, 0);
+  return c;
+}
+// [ancho, corte, modo]
+const FRANJA = [[900, 120, '11'], [1200, 120, '3'], [700, 120, '11'], [900, 105, '3']];
+
 // Va sumando lo leído en cada pasada
 // [ancho, trazos gruesos, modo, solo cifras]
-const PASADAS = [[1800, false, '11', false], [1200, false, '6', true], [1800, false, '3', false], [700, true, '6', true]];
+const PASADAS = [[1800, false, '11', false], [1200, false, '6', true], [1800, false, '3', false], [700, true, '6', true], [1200, false, '3', false]];
 function acumulador() {
   const seguros = new Set(), votos = {}, veces = {}, euros = {};
   const mejor = o => Object.keys(o).sort((a, b) => o[b] - o[a])[0];
@@ -385,6 +401,15 @@ function acumulador() {
         }
       });
       vistos.forEach(t => veces[t] = (veces[t] || 0) + 1);
+      if (!digital) for (const k of [i, i + 1]) {
+        const [w, corte, m] = FRANJA[k % FRANJA.length];
+        const d = await pasada(umbral(img, w, corte), m, true);
+        d.words.forEach(p => {
+          if (!/^\d{2}\.\d{3}$/.test(p.text)) return;
+          const t = p.text.replace('.', '');
+          votos[t] = (votos[t] || 0) + 5; veces[t] = (veces[t] || 0) + 1;
+        });
+      }
       const e = cifras ? null : importe(data.text);
       if (e) euros[e] = (euros[e] || 0) + 1;
     },
@@ -460,6 +485,7 @@ async function escanear() {
     stream = s;
     const v = $('video'); v.srcObject = s;
     $('cam').style.display = 'block';
+    $('status').parentElement.scrollIntoView({ behavior: 'smooth', block: 'start' });
     await v.play();
     // enfoque continuo, si el móvil lo permite
     s.getVideoTracks()[0].applyConstraints({ advanced: [{ focusMode: 'continuous' }] }).catch(() => {});
