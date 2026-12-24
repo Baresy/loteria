@@ -272,7 +272,7 @@ async function leerPapeleta(img) {
   const anotar = (data, alto) => data.words.forEach(p => {
     const t = p.text.replace(/[.,]/g, '');
     const h = (p.bbox.y1 - p.bbox.y0) / alto;
-    if (!/^\d{5}$/.test(t)) return;
+    if (!/^\d{5}$/.test(t) || t === "00000" || p.confidence < 35) return;
     if (h > .08) votos[t] = (votos[t] || 0) + h * p.confidence; else pequenos.add(t);
   });
   const texto = preparar(img, 1800);
