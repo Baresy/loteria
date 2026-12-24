@@ -57,7 +57,7 @@ ul{text-align:left;padding-left:18px}
 </div>
 
 <div id="out" class="card" hidden aria-live="polite"></div>
-<p class="note">Orientativo. La única lista válida es la oficial de Loterías y Apuestas del Estado. Datos tomados de loteriadenavidad.com.es. <b>Versión 4</b></p>
+<p class="note">Orientativo. La única lista válida es la oficial de Loterías y Apuestas del Estado. Datos tomados de loteriadenavidad.com.es. <b>Versión 5</b></p>
 </main>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
@@ -272,8 +272,8 @@ async function leerPapeleta(img) {
   const anotar = (data, alto) => data.words.forEach(p => {
     const t = p.text.replace(/[.,]/g, '');
     const h = (p.bbox.y1 - p.bbox.y0) / alto;
-    if (!/^\d{5}$/.test(t) || t === "00000" || p.confidence < 35) return;
-    if (h > .08) votos[t] = (votos[t] || 0) + h * p.confidence; else pequenos.add(t);
+    if (!/^\d{5}$/.test(t) || t === "00000") return;
+    if (h > .08) votos[t] = (votos[t] || 0) + h * p.confidence; else if (p.confidence > 60) pequenos.add(t);
   });
   const texto = preparar(img, 1800);
   let data = await pasada(texto, '3');
